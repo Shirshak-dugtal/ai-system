@@ -77,7 +77,9 @@ Inspected directly before writing ingestion code. Never modify or replace the wo
 
 - **Stack:** Python 3.11.6, FastAPI 0.111.0, Pydantic v2, Pandas, openpyxl, SQLite (`sqlite3`), Streamlit 1.56.0,
   requests, httpx (TestClient), pytest, python-dotenv, Python logging. LLM: Ollama (local, free) default model
-  `qwen2.5:3b` (configurable via `OLLAMA_MODEL`). No paid APIs, no LangChain/RAG/vector DB/Docker.
+  `qwen2.5:3b` (configurable via `OLLAMA_MODEL`). No paid APIs, no LangChain/RAG/vector DB.
+  Optional Docker support added on 2026-12-16 (Dockerfile, docker-compose.yml, .dockerignore):
+  `docker compose up --build` runs ollama + one-time model pull + backend + frontend.
 
 - **Diagram (simplified; Mermaid version in README.md):**
   ```
@@ -181,7 +183,12 @@ Legend: `[x]` completed and verified; `[~]` in progress; `[ ]` not started; `[!]
 - [x] README.md with real verified numeric examples
 - [x] PROJECT_CONTEXT.md (this file)
 - [x] docs/ARCHITECTURE.md and docs/DECISIONS.md
+- [x] Docker Compose startup (`docker compose up --build`) verified on 2026-12-16: ollama healthy,
+      `ollama-pull` downloaded `qwen2.5:3b` and exited 0, backend healthy with 500 tickets, frontend 200,
+      live `POST /query` answered "Which agent has the lowest average customer rating?" → AGT-08 3.48
+      (first query 44s cold in container, CPU-only)
 - [x] requirements.txt, .env.example, .gitignore
+- [x] Git repository initialized and pushed to https://github.com/Shirshak-dugtal/ai-system
 - [ ] P2 optional: query history, exports, extra charts (intentionally not started)
 
 ---
@@ -218,6 +225,8 @@ All files were created from scratch in the existing project directory (no nested
 | `README.md` | Full project documentation | All 24 requested sections, verified numbers | — | done |
 | `PROJECT_CONTEXT.md` | This handover file | Sections 1–13 | — | done |
 | `docs/ARCHITECTURE.md`, `docs/DECISIONS.md` | Supporting docs | Component/data-flow details and decision rationale | — | done |
+| `Dockerfile`, `.dockerignore` | Image for backend and frontend (Python 3.11-slim, installs requirements, copies app, frontend, workbook) | Default CMD runs uvicorn on 8000; frontend service overrides with streamlit on 8501 | — | done |
+| `docker-compose.yml` | Full stack | Services: `ollama` (image `ollama/ollama:latest`, named volume `ollama_models`), `ollama-pull` (one-time `ollama pull qwen2.5:3b`), `backend` (8000, `./data` bind mount, waits for pull), `frontend` (8501, `API_BASE_URL=http://backend:8000`, waits for backend healthcheck) | Docker Compose | done |
 | `requirements.txt` | Dependencies | fastapi, uvicorn[standard], pydantic, pandas, openpyxl, streamlit, requests, httpx, pytest, python-dotenv | — | done |
 | `.env.example`, `.gitignore` | Config template / ignores | Env vars documented; ignores `.env`, `data/`, caches | — | done |
 
@@ -366,6 +375,7 @@ after `having` tests, then 81 after 3 guardrail tests were added.
 | Real LLM integration — final run (manual, after deterministic guardrails) | All 15 questions again with real model | **15/15 answered correctly**: open 111; critical unresolved 31; this-month → 0 with explanation (correct: dataset 2024 vs reference Dec 2026); lowest rating AGT-08 3.48; Technical rating 3.74; Critical >12h list 3 tickets (TKT-238 53.4h, TKT-255 66.6h, TKT-446 60.6h); Billing resolution 16.33h (101); General 189; escalated 62; agents <3 rating → none; avg response 2.62h; most tickets AGT-09 50; unresolved High list 49; top-5 slowest 108/369/130/466/409; category resolution Technical 20.59/General 20.28/Billing 16.33. Warm times ~3.2–4.2s per request | Pass | 2026-12-15 |
 | Live HTTP `/query` with real Ollama (running app) | `/health` shows `natural_language_query_available: true`; 8 live `POST /query` calls incl. previously failing questions and `latest month` variant (AGT-01, 16) | All HTTP 200 with correct answers; `latest_month` → AGT-01 16 (2024-03); `this_month` → explained empty; top-5 slowest and 49-row High list correct | Pass | 2026-12-15 |
 | Cold-start check (restarted Ollama, first request with default 120s timeout) | First `POST /query` after killing/restarting Ollama server | HTTP 200 in 5.9s, answer "There are 111 tickets matching status = Open." | Pass | 2026-12-15 |
+| Docker Compose live check (2026-12-16, Docker 29.7.2, Compose v5.4.0) | `docker compose up -d --build` from clean images; then host checks on `/`, `/health`, `/analytics` data, live `POST /query`, Streamlit `/_stcore/health` and `/`, container-to-container `http://backend:8000/health` from the frontend container | All 4 containers started (ollama healthy, ollama-pull completed, backend healthy, frontend running); `/health` → ok, 500 tickets, `nl=True`, model `qwen2.5:3b`; `/query` → "AGT-08 lowest average rating 3.48" in 44s (cold CPU); frontend returned 200 and reached the backend; DB written to `./data/support_tickets.db`. First build downloads images + ~2 GB model | Pass | 2026-12-16 |
 | Browser pass — Streamlit dashboard with live Ollama (Playwright + installed Chrome, 1500px viewport, headless) | All four pages: Overview metrics/charts/tables; AI Assistant asked "Which agent has the lowest average customer rating?" and "What are the top five slowest resolved tickets?" with real `qwen2.5:3b`; Anomaly Detection initial counts, severity=high (91), high + long_resolution_time (11), reset filters, Inspect selector (default TKT-108 and selected TKT-369 full reason/metric/recommendation); Ticket Explorer initial 500 rows / page 1 of 25, search "invoice" → 32 matches (2 pages), Next/Previous pagination, ticket lookup TKT-001 details; checked for `stException` blocks and browser console/page errors | 0 exceptions and 0 console errors on all pages; AI Assistant answer AGT-08 3.48 arrived in ~9–11s (cold model), list question returned top-5 note and table; all filters/pagination/lookup passed. UI fixes made after first pass: stacked Overview agent tables and dropped `rated_tickets` from its display table; shortened anomaly chart labels; removed microseconds from `reference_time`; added compact anomaly table + Inspect panel; replaced deprecated `use_container_width=True` with `width="stretch"` (Streamlit 1.56) | Pass | 2026-12-16 |
 | Live app smoke test | `python run.py` starts backend + Streamlit; `/`, `/docs`, `/_stcore/health` respond 200; `/analytics/summary`, `/anomalies`, `/tickets`, `/ingest` return real data; `/query` returns 503 without Ollama; graceful shutdown via SIGBREAK exits 0, stops child, frees port | Backend 200, Streamlit 200, docs 200, `_stcore/health` = ok, shutdown exit 0; `/query` HTTP 503 `llm_unavailable` when Ollama stopped, HTTP 200 when running | Pass | 2026-12-15 |
 | Query engine example run (scripted intents) | 16 sample questions through `answer_question` with scripted LLM intents on real DB | All produced answers matching dataset (e.g., open 111, critical unresolved 31, lowest rating AGT-08 3.48, avg Billing resolution 16.33h, escalated 62, avg response 2.62h, top agent AGT-09 50, unresolved High 49, top-5 slowest 108/369/130/466/409, Technical resolution 20.59h) | Pass | 2026-12-15 |
@@ -453,7 +463,10 @@ model and installed Chrome via Playwright (headless).
    `build_system_prompt`/guardrails in `app/core/query_parser.py` — never add hardcoded answers. Keep
    `AGENTS.md`-style docs (`README.md`, this file) in sync.
 6. Re-run `python -m pytest -q` after any changes (currently 81 passed) and update Section 9 of this file.
-7. Prepare GitHub submission (the `.tools/` folder and `data/` DB are gitignored; no secrets to remove).
+7. GitHub submission: done on 2026-12-16 — repository initialized, files committed and pushed to
+   https://github.com/Shirshak-dugtal/ai-system (`.tools/` and `data/` are gitignored; no secrets).
+8. Docker alternative: `docker compose up --build` (needs Docker; no local Python/Ollama). Stop with
+   `docker compose down`; `docker compose down -v` also deletes the cached model volume.
 
 ---
 
@@ -469,6 +482,8 @@ model and installed Chrome via Playwright (headless).
   (500 valid rows); actual anomaly counts; actual analytics values; scripted-intent query answers;
   single-command startup and graceful shutdown; original workbook unchanged; **browser pass over all four
   Streamlit pages with live Ollama in Chrome (Playwright) on 2026-12-16**.
+- **Docker:** `Dockerfile`, `.dockerignore`, `docker-compose.yml` added and verified on 2026-12-16;
+  README §16 Option B documents it. Docker is optional; `python run.py` remains the local path.
 - **Still incomplete:** Optional P2 items only. No known functional gaps in P0/P1 work, and the browser
   pass found no remaining blocking UI issues.
 - **Read first:** `PROJECT_CONTEXT.md` (this file) → `README.md` → `app/core/query_parser.py` (schema/prompt/

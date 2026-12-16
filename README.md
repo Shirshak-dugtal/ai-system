@@ -7,7 +7,9 @@ users ask questions in plain English (a local LLM interprets the question, Pytho
 finds explainable anomalies, and presents everything in a Streamlit dashboard.
 
 > **Verified status:** 81 automated tests pass. `python run.py` starts both the FastAPI backend and the
-> Streamlit dashboard. The full natural-language pipeline was also verified end to end against a real local
+> Streamlit dashboard. `docker compose up --build` also starts Ollama, the backend and the dashboard with no
+> local Python or Ollama install; it was checked here with a live `/query` answer, 500 ingested tickets and
+> a healthy dashboard. See [One-Command Startup](#16-one-command-startup). The full natural-language pipeline was also verified end to end against a real local
 > Ollama instance (v0.40.22) running `qwen2.5:3b`: all 15 assessment sample questions were interpreted and
 > answered correctly over `POST /query` (warm responses ~3–4s each). All four Streamlit pages were also
 > checked in a real Chrome browser (Playwright) with live Ollama: no page errors, filters, pagination,
@@ -171,7 +173,9 @@ flowchart TD
 | Testing | Pytest, FastAPI TestClient (LLM calls mocked) |
 | Config | python-dotenv (`app/config.py`), Python logging |
 
-No paid APIs, no API keys, no LangChain/LangGraph/RAG/vector databases/Docker/Kubernetes.
+| Containers (optional) | Dockerfile + `docker-compose.yml` (backend, frontend, Ollama) |
+
+No paid APIs, no API keys, no LangChain/LangGraph/RAG/vector databases/Kubernetes.
 
 ## 9. Folder Structure
 
@@ -207,6 +211,9 @@ No paid APIs, no API keys, no LangChain/LangGraph/RAG/vector databases/Docker/Ku
 ├── PROJECT_CONTEXT.md               # persistent project memory / handover notes
 ├── README.md
 ├── requirements.txt
+├── Dockerfile                       # image for backend and frontend
+├── docker-compose.yml               # ollama + model pull + backend + frontend
+├── .dockerignore
 ├── .env.example
 ├── .gitignore
 └── run.py                           # single-command launcher
@@ -301,6 +308,8 @@ No secrets or paid API keys are required. Do not commit a real `.env` file (it i
 
 ## 16. One-Command Startup
 
+### Option A: Local Python (`python run.py`)
+
 ```bash
 python run.py
 ```
@@ -312,10 +321,44 @@ This starts:
 
 The launcher waits until the backend responds, starts Streamlit with `API_BASE_URL` pointed at the backend,
 prints both URLs, and stops both processes on Ctrl+C. Optional flags: `--api-port`, `--streamlit-port`,
-`--backend-only`, `--frontend-only`.
+`--backend-only`, `--frontend-only`. This needs Ollama installed and the model pulled (sections 13 and 14).
 
 **Verified in this environment:** `python run.py` started both processes; `/`, `/docs` and `/_stcore/health`
 returned HTTP 200; a simulated interrupt shut the child server down cleanly (exit code 0) and freed the port.
+
+### Option B: Docker Compose (`docker compose up`)
+
+Docker is optional. With Docker installed you do not need Python, Ollama, or the model on your machine.
+
+```bash
+docker compose up --build
+```
+
+This starts four containers:
+
+| Service | What it does | URL |
+|---|---|---|
+| `ollama` | Local LLM runtime (image `ollama/ollama`) | <http://127.0.0.1:11434> |
+| `ollama-pull` | One-time job that downloads `qwen2.5:3b` into a shared volume, then exits | — |
+| `backend` | FastAPI app; ingests the Excel file into `./data/support_tickets.db` on startup | <http://127.0.0.1:8000> (docs: `/docs`) |
+| `frontend` | Streamlit dashboard; talks to `http://backend:8000` inside the network | <http://127.0.0.1:8501> |
+
+The backend waits until the model pull finishes, and the frontend waits until the backend is healthy.
+The first run downloads the Python base image, the Ollama image and the ~2 GB model, so it takes several
+minutes. Later runs reuse the cached images and the `ollama_models` volume.
+
+Useful commands:
+
+```bash
+docker compose ps                 # show container status
+docker compose logs -f backend    # follow backend logs
+docker compose down               # stop everything (keeps the model volume and ./data database)
+docker compose down -v            # stop and also delete the model volume (next run re-downloads the model)
+```
+
+To use another model, set `OLLAMA_MODEL` before starting (for example `OLLAMA_MODEL=llama3.2:3b docker compose up`).
+The dashboard reads `API_BASE_URL=http://backend:8000`; the backend reads `OLLAMA_BASE_URL=http://ollama:11434`.
+The SQLite database is written to `./data/support_tickets.db` on the host through a bind mount.
 
 ## 17. Separate API and UI Startup (debugging)
 
@@ -620,6 +663,12 @@ curl -X POST http://127.0.0.1:8000/query -H "Content-Type: application/json" \
 - **Anomaly table text:** the Detailed Anomaly Records table shows a short reason and a shortened
   recommendation for width; the full reason, metric, threshold and recommendation appear in the
   "Inspect an Anomaly" panel below the table.
+- **Docker first run is slow and CPU-only.** `docker compose up --build` downloads the Ollama image and the
+  ~2 GB `qwen2.5:3b` model once, so the first natural-language question can take noticeably longer than a
+  local install. The Compose file does not reserve a GPU; on machines with an NVIDIA GPU, add a `deploy`
+  reservation or install Ollama locally and use option A if fast responses matter. If port 8000, 8501 or
+  11434 is already in use on the host, stop the local service or change the mapped port in
+  `docker-compose.yml`.
 
 ## 24. Future Improvements
 
